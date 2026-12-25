@@ -2,14 +2,16 @@
 // (docs/agentic_websites.md in cognizant-ai-labs/agentic-web), read from this browser just now. For each one:
 // whether its agent-manifest.json can be read from another site (which is how another site's agents find it
 // and call it), what it says can be called there, and which other sites on the list it says it calls (its
-// allowed_peers). Those last are the ties between the stars. Nothing is kept anywhere; nothing is sent but
+// allowed_peers). Those last are the ties between the stars. The list is read whole, a few sites at a time
+// (12-25: it had grown to 321; asked all at once, a browser keeps most of them waiting and slow ones look as if
+// they gave no answer. Thanks to Eddy of Guild Street, who saw it). Nothing is kept anywhere; nothing is sent but
 // the reads. Any agent can ask for the same through the page's open_web_sky tool.
 // Concept, aesthetics and layout: Helen AphroIcy.
 
 
 export const LIST_RAW = "https://raw.githubusercontent.com/cognizant-ai-labs/agentic-web/main/docs/agentic_websites.md";
 export const LIST_PAGE = "https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/agentic_websites.md";
-const MAX = 40;
+export const AT_ONCE = 16;   // sites read side by side
 const cut = (s, n) => (String(s || "").length > n ? String(s).slice(0, n - 1) + "…" : String(s || ""));
 // the list's cells are markdown: links, code and emphasis are read as their plain words
 const plain = (s) => String(s || "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim();
@@ -21,7 +23,7 @@ export const siteKey = (u) => { try { const x = new URL(u); return (x.origin + x
  * The rows of the list's table.
  *
  * :param md: The markdown of docs/agentic_websites.md.
- * :return: [{url, name, description, team, agent}], in the list's order, at most 40.
+ * :return: [{url, name, description, team, agent}], every row, in the list's order.
  */
 export function parseList(md) {
   const rows = [];
@@ -35,9 +37,25 @@ export function parseList(md) {
     // a description may itself hold a "|": the cells between the name and the last two are all its words
     const desc = cells.slice(2, cells.length - 2).join(" | ");
     rows.push({ url, name: cut(plain(cells[1]), 60) || new URL(url).host, description: cut(plain(desc), 400), team: cut(plain(cells[cells.length - 2]).replace(/^-$/, ""), 60), agent: linkOf(cells[cells.length - 1]) });
-    if (rows.length >= MAX) break;
   }
   return rows;
+}
+
+/**
+ * Go through a list a few at a time, so each read starts its own clock only when its turn comes.
+ *
+ * :param list: What to go through.
+ * :param work: (item, index) => a promise.
+ * :param n: How many at once.
+ * :return: The results, in the list's order.
+ */
+export async function inTurns(list, work, n = AT_ONCE) {
+  const out = new Array(list.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, list.length)) }, async () => {
+    while (next < list.length) { const i = next++; out[i] = await work(list[i], i); }
+  }));
+  return out;
 }
 
 /** A site's agent card, from its published manifest; its words are its own claims. */
@@ -71,13 +89,42 @@ export async function cardOf(base, fetchImpl = fetch) {
 let kept = null;   // {at, result}: read again after ten minutes
 
 /**
- * Read the open agentic web now: the list, then each site's manifest, side by side.
+ * The ties: a site that names another site on the list among the peers it calls. A peer named by its origin
+ * alone allows every site on that origin; one named deeper than a listed address is that site.
+ *
+ * :param sites: [{name, url, calls: [addresses]}].
+ * :return: {sites: the same sites with asks and askedBy (names) in place of calls, ties: [{from, to}] (addresses)}.
+ */
+export function tieSites(sites) {
+  const keys = sites.map((s) => siteKey(s.url)), byKey = new Map(sites.map((s, i) => [keys[i], s]));
+  const findAll = (p) => {
+    const k = siteKey(p);
+    if (!k) return [];
+    if (byKey.has(k)) return [byKey.get(k)];
+    const under = sites.filter((s, i) => keys[i].startsWith(k + "/"));
+    return under.length ? under : sites.filter((s, i) => k.startsWith(keys[i] + "/"));
+  };
+  const ties = [], by = new Map(sites.map((s) => [s, []]));
+  for (const s of sites) {
+    const met = new Set([s]);
+    s.asks = [];
+    for (const p of s.calls || []) for (const t of findAll(p)) if (!met.has(t)) { met.add(t); s.asks.push(t.name); by.get(t).push(s.name); ties.push({ from: s.url, to: t.url }); }
+    delete s.calls;
+  }
+  for (const s of sites) s.askedBy = by.get(s);
+  return { sites, ties };
+}
+
+/**
+ * Read the open agentic web now: the whole list, then each site's manifest, sixteen at a time.
  *
  * :param args: {fresh}: true to read again even if a reading under ten minutes old is kept.
- * :param opts: {fetchImpl, self (this site's base), onList(rows): the list as read, onSite(site): each site as its manifest answers, now}.
- * :return: {ok, type, checked, total, readable, ties, sites: [{name, url, team, description, readable, ms, networks, tools, asks, askedBy, reason}], here, sources, note}.
+ * :param opts: {fetchImpl, self (this site's base), copy (a list this site kept, [{url, name, description, team}], for when the
+ *     list itself can't be reached), onList(rows): the list as read, onSite(site): each site as its manifest answers, atOnce, now}.
+ * :return: {ok, type, checked, listed (rows on the list), total (sites read), readable, ties, sites: [{name, url, team, description,
+ *     readable, ms, networks, tools, asks, askedBy, reason}], here, sources, note}.
  */
-export async function readOpenWeb({ fresh = false } = {}, { fetchImpl = fetch, self = new URL("./", import.meta.url).href, onList = null, onSite = null, now = () => Date.now() } = {}) {
+export async function readOpenWeb({ fresh = false } = {}, { fetchImpl = fetch, self = new URL("./", import.meta.url).href, copy = null, onList = null, onSite = null, atOnce = AT_ONCE, now = () => Date.now() } = {}) {
   if (!fresh && kept && now() - kept.at < 10 * 60e3 && !onSite) return kept.result;
   let list = [], listOk = true;
   try {
@@ -86,16 +133,17 @@ export async function readOpenWeb({ fresh = false } = {}, { fetchImpl = fetch, s
     list = parseList(await r.text());
     if (!list.length) throw new Error("empty");
   } catch {
-    // the list could not be read: the sites this page already knows from it (agent-directory.json) stand in
+    // the list could not be read: the copy this site kept stands in, else the sites it already knows (agent-directory.json)
     listOk = false;
-    try {
+    if (copy?.length) list = copy.map((s) => ({ url: s.url, name: s.name, description: s.description || "", team: s.team || "", agent: s.agent || "" }));
+    else try {
       const d = await (await withTimeout(fetchImpl, new URL("agent-directory.json", self).href, 6000)).json();
       list = (d.sites || []).filter((s) => s.from === "agentic_websites.md").map((s) => ({ url: s.base, name: new URL(s.base).host, description: "", team: "", agent: "" }));
     } catch { list = []; }
   }
   const here = siteKey(self);
   onList?.(list);
-  const sites = await Promise.all(list.map(async (e, i) => {
+  const sites = await inTurns(list, async (e, i) => {
     const t0 = now();
     const c = await cardOf(e.url.replace(/\/+$/, ""), fetchImpl);
     const s = {
@@ -110,33 +158,18 @@ export async function readOpenWeb({ fresh = false } = {}, { fetchImpl = fetch, s
     };
     onSite?.(s);
     return s;
-  }));
-  // the ties: a site that names another site on the list among the peers it calls. A peer named by its origin
-  // alone allows every site on that origin; one named deeper than a listed address is that site.
-  const byKey = new Map(sites.map((s) => [siteKey(s.url), s]));
-  const findAll = (p) => {
-    const k = siteKey(p);
-    if (!k) return [];
-    if (byKey.has(k)) return [byKey.get(k)];
-    const under = sites.filter((s) => siteKey(s.url).startsWith(k + "/"));
-    return under.length ? under : sites.filter((s) => k.startsWith(siteKey(s.url) + "/"));
-  };
-  const ties = [];
-  for (const s of sites) {
-    s.asks = [];
-    for (const p of s.calls) for (const t of findAll(p)) if (t !== s && !s.asks.includes(t.name)) { s.asks.push(t.name); ties.push({ from: s.url, to: t.url }); }
-    delete s.calls;
-  }
-  for (const s of sites) s.askedBy = sites.filter((o) => o.asks.includes(s.name)).map((o) => o.name);
+  }, atOnce);
+  const { sites: tied, ties } = tieSites(sites);
   const result = {
-    ok: sites.length > 0,
+    ok: tied.length > 0,
     type: "holovessel.open-web-sky/v1",
     checked: new Date(now()).toISOString(),
-    total: sites.length,
-    readable: sites.filter((s) => s.readable).length,
+    listed: list.length,
+    total: tied.length,
+    readable: tied.filter((s) => s.readable).length,
     ties: ties.length,
     tiesList: ties,
-    sites,
+    sites: tied,
     listRead: listOk,
     sources: [
       { mark: "●", name: "Open Agentic Web Challenge: docs/agentic_websites.md", link: LIST_PAGE },
@@ -155,10 +188,39 @@ function withTimeout(fetchImpl, url, ms) {
   return fetchImpl(url, { credentials: "omit", cache: "no-store", signal: ctl?.signal }).finally(() => clearTimeout(timer));
 }
 
+const said = (t) => new Set((String(t || "").toLowerCase().match(/[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}/g) || []).map((w) => w.replace(/([^s])s$/, "$1")));
+/**
+ * A reading an agent can take in at once: the counts, whole, and the sites asked about (or the most tied), in short.
+ *
+ * :param r: What readOpenWeb gives (or the same, kept).
+ * :param q: {about: words the sites should share, limit: how many sites, 24 when not said, 400 at most}.
+ * :return: The reading with sites cut to the ones asked for, shown and matching (how many share a word), and no tiesList.
+ */
+export function skyView(r, { about = "", limit = 24 } = {}) {
+  if (!r?.ok) return r;
+  const want = said(about), n = Math.max(1, Math.min(400, Number(limit) || 24));
+  const tied = (s) => (s.asks?.length || 0) + (s.askedBy?.length || 0) + (s.readable ? 0.5 : 0);
+  const scored = r.sites.map((s) => {
+    if (!want.size) return { s, k: 1 };
+    const name = said(`${s.name} ${(s.networks || []).join(" ")}`), words = said(`${s.description} ${(s.tags || []).join(" ")} ${s.region || ""}`);
+    let k = 0;
+    for (const w of want) k += name.has(w) ? 2 : words.has(w) ? 1 : 0;
+    return { s, k };
+  }).filter((x) => x.k > 0).sort((a, b) => b.k - a.k || tied(b.s) - tied(a.s));
+  const { tiesList, sites, ...rest } = r;
+  return { ...rest, ...(want.size ? { about: [...want].join(" "), matching: scored.length } : {}), shown: Math.min(n, scored.length),
+    sites: scored.slice(0, n).map(({ s }) => ({ name: s.name, url: s.url, ...(s.team ? { team: s.team } : {}), ...(s.region ? { region: s.region } : {}), description: cut(s.description, 180), readable: s.readable, networks: (s.networks || []).slice(0, 3),
+      asks: (s.asks || []).slice(0, 6), askedBy: (s.askedBy || []).slice(0, 6), ...(s.reason ? { reason: s.reason } : {}) })),
+    ...(scored.length > n ? { more: `${scored.length - n} more: ask again with a larger limit, or with about` } : {}) };
+}
+
 /** The tool as agents see it (front agent and WebMCP). */
 export const OPEN_WEB_SKY = {
   name: "open_web_sky",
-  description: "Every site on the Open Agentic Web Challenge's list, read now: its own description, whether other sites can read its agent-manifest.json, what it says can be called, and which listed sites it calls or is called by. Changes nothing.",
+  description: "The Open Agentic Web Challenge's list, whole: how many sites, how many can be read, which call which, and those about what you name, in their own words. Changes nothing.",
   effect: "read",
-  inputSchema: { type: "object", additionalProperties: false, properties: { fresh: { type: "boolean", description: "Read again now." } } },
+  inputSchema: { type: "object", additionalProperties: false, properties: {
+    about: { type: "string", maxLength: 120, description: "English words, as flight refund." },
+    fresh: { type: "boolean", description: "Read again now." },
+  } },
 };

@@ -1,6 +1,6 @@
 {
   "name": "holovessel-kit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Five small pieces from Holovessel (络宇) for agentic websites: the open agentic web read now, provenance marks, star maps, a ledger anyone can check, and which sites actually helped solve questions.",
   "type": "module",
   "license": "MIT",

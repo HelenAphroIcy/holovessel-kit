@@ -9,11 +9,12 @@ Five small pieces from [Holovessel 络宇](https://aphrogenes.com/holovessel/), 
 Every site on the challenge's [list of agentic websites](https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/agentic_websites.md), read from where you run it: whether another site can read its `agent-manifest.json` (which is how agents find and call it) and how fast, the networks and tools it says can be called, and which listed sites it calls or is called by (from `allowed_peers`).
 
 ```js
-import { readOpenWeb } from "./open-web.js";
-const web = await readOpenWeb();   // { total, readable, ties, sites: [{ name, url, readable, ms, networks, tools, asks, askedBy, ... }], sources }
+import { readOpenWeb, skyView } from "./open-web.js";
+const web = await readOpenWeb();   // { listed, total, readable, ties, sites: [{ name, url, readable, ms, networks, tools, asks, askedBy, ... }], sources }
+skyView(web, { about: "flight refund", limit: 5 });   // the same, short enough for an agent to take in
 ```
 
-`onList(rows)` and `onSite(site)` let a page draw the sky as the answers come in. `cardOf(base)` reads one site's manifest. Descriptions are each site's own words (○). In Holovessel it is the sky behind the three small stars at the end of the network's row, and the tool `open_web_sky`.
+The list is read whole, however long it grows (321 sites on 25 December 2026), sixteen manifests at a time (`atOnce`): asked all at once, a browser keeps most of them waiting, and slow sites look as if they gave no answer. `onList(rows)` and `onSite(site)` let a page draw the sky as the answers come in; `copy` is a list you kept yourself, for when GitHub can't be reached. `cardOf(base)` reads one site's manifest, `inTurns(list, work, n)` is the queue, `tieSites(sites)` finds who calls whom. Descriptions are each site's own words (○). In Holovessel it is the sky behind the three small stars at the end of the network's row, and the tool `open_web_sky`.
 
 ## provenance.js: ◆ ● ○
 

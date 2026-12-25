@@ -1,7 +1,7 @@
 // The open agentic web's sky: the list is read as its table says, and the ties are the peers each site names.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseList, readOpenWeb, siteKey, LIST_RAW } from "../open-web.js";
+import { inTurns, skyView, parseList, readOpenWeb, siteKey, LIST_RAW } from "../open-web.js";
 
 const MD = `# Agentic Websites
 
@@ -66,4 +66,26 @@ test("readOpenWeb: without the list it falls back to the sites already known fro
   assert.equal(r.listRead, false);
   assert.deepEqual(r.sites.map((s) => s.url), ["https://a.example"]);
   assert.match(r.note, /could not be read/);
+});
+
+test("a long list is read whole, a few sites at a time", async () => {
+  const many = Array.from({ length: 321 }, (_, i) => `|https://s${i}.example/|S${i}| ${i === 300 ? "Refunds for a late flight." : "Something else."}| T | [Link](https://s${i}.example/a.json) |`).join("\n");
+  let now = 0, most = 0;
+  const fetchImpl = async (url) => {
+    if (String(url) === LIST_RAW) return { ok: true, status: 200, text: async () => many };
+    now++; most = Math.max(most, now);
+    await new Promise((r) => setTimeout(r, 1));
+    now--;
+    return { ok: true, status: 200, json: async () => ({ networks: [{ name: "n" }], allowed_peers: ["https://s1.example"] }) };
+  };
+  const web = await readOpenWeb({ fresh: true }, { fetchImpl, self: "https://here.example/" });
+  assert.equal(web.listed, 321);
+  assert.equal(web.readable, 321);
+  assert.ok(most <= 16, `${most} at once`);
+  assert.equal(web.sites[1].askedBy.length, 320);
+  const v = skyView(web, { about: "late flight refund" });
+  assert.equal(v.sites[0].name, "S300");
+  assert.equal(v.tiesList, undefined);
+  assert.equal(skyView(web, { limit: 3 }).sites.length, 3);
+  assert.deepEqual(await inTurns([1, 2, 3], async (x) => x * 2, 2), [2, 4, 6]);
 });
